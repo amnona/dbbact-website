@@ -2348,8 +2348,10 @@ def annotation_seq_download(annotationid):
         return(webPageTemp, 400)
     output = ''
     for idx, cseq in enumerate(seqs):
-        output += str(Markup.escape('>%d %s\n%s\n' % (idx, cseq.get('taxonomy', ''), cseq['seq'])))
+        output += '>%d %s\n%s\n' % (idx, cseq.get('taxonomy', ''), cseq['seq'])
     response = make_response(output)
+    # plain text and not html, so there is no need to escape the '>' of the headers
+    response.mimetype = 'text/plain'
     response.headers["Content-Disposition"] = "attachment; filename=annotation-%d-sequences.fa" % annotationid
     return response
 
