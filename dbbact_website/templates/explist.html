@@ -8,3 +8,15 @@
     <th>Exp. ID</th>
     <th>Name</th>
   </tr>
+  {% for cid, names in rows %}
+  {% set experiment_url = url_for('.experiment_info', expid=cid) %}
+  <tr>
+    <td><a href="{{ experiment_url }}">{{ cid }}</a></td>
+    <td>
+      {% for name in names %}
+      <a href="{{ experiment_url }}">{{ name }}</a>{% if not loop.last %}<br>{% endif %}
+      {% endfor %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
