@@ -1520,24 +1520,11 @@ def get_experiments_list():
         debug(3, msg)
         return msg, msg
     webPage = render_header(title='dbBact experiment List')
-    webPage += render_template('explist.html')
+    rows = []
     for cexp in explist:
-        cid = cexp[0]
-        cexpname = ''
-        for cdetail in cexp[1]:
-            cname = cdetail[0]
-            cval = cdetail[1]
-            if cname != 'name':
-                continue
-            if len(cexpname) > 0:
-                cexpname += '<br>'
-            cexpname += cval
-        webPage += '<tr><td><a href=%s>%d</a></td>' % (url_for('.experiment_info', expid=cid), cid)
-        webPage += '<td>%s</td>' % Markup.escape(cexpname)
-        # webPage += '<td><a href=exp_info/' + str(cid) + ">" + str(cid) + "</a></td>"
-        # webPage += '<td>' + cval + '</td>'
-        webPage += "</tr>"
-    webPage += "</table>"
+        names = [detail[1] for detail in cexp[1] if detail[0] == 'name' and detail[1]]
+        rows.append((cexp[0], names))
+    webPage += render_template('explist.html', rows=rows)
     webPage += render_template('footer.html')
     return '', webPage
 
