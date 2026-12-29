@@ -39,6 +39,9 @@
 
     <div id="species-box" class="panel-body">
 
+      {% if species_error %}
+      <p class="text-danger" style="font-size: 14px;">{{ species_error }}</p>
+      {% endif %}
       <button id="collapse-btn" data-bs-toggle="collapse" data-bs-target="#species-list">Show species matches ({{ num_species_match }})</button>
       <div id="species-list" class="collapse">
         <br>
