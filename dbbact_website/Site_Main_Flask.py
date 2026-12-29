@@ -668,14 +668,20 @@ def sequence_annotations(sequence):
         taxStr = httpResTax.json().get('taxonomy')
 
     # Get the species and taxonomies based on 100% matching to the whole sequence database (i.e. silva)
+    # if it fails, show a small error message and continue as if no exact matches were found
     species = []
+    ids = []
     num_species_match = 0
-    httpResTax = requests.get(dbbact_server_address + '/sequences/get_whole_seq_taxonomy', json=rdata)
-    if httpResTax.status_code == requests.codes.ok:
-        species = httpResTax.json().get('species')
-        ids = httpResTax.json().get('ids')
-    else:
-        return httpResTax
+    species_error = ''
+    try:
+        httpResTax = requests.get(dbbact_server_address + '/sequences/get_whole_seq_taxonomy', json=rdata)
+        httpResTax.raise_for_status()
+        whole_seq_res = httpResTax.json()
+        species = whole_seq_res.get('species') or []
+        ids = whole_seq_res.get('ids') or []
+    except (requests.exceptions.RequestException, ValueError) as e:
+        debug(6, 'Error getting whole sequence taxonomy for sequence %s: %s' % (sequence, e))
+        species_error = 'Could not retrieve the SILVA species matches for this sequence'
     species_details = ''
     species_dict = defaultdict(int)
     species_ids = defaultdict(list)
@@ -705,7 +711,7 @@ def sequence_annotations(sequence):
         webPage += '<p>However, a single sequence with a high similarity to your sequence was found in dbBact. '
         webPage += 'Showing results for this sequence</p>'
 
-    webPage += render_template('seqinfo.html', sequence=sequence.upper(), taxonomy=taxStr, species_details=species_details, num_species_match=num_species_match)
+    webPage += render_template('seqinfo.html', sequence=sequence.upper(), taxonomy=taxStr, species_details=species_details, num_species_match=num_species_match, species_error=species_error)
 
     if show_trim_msg:
         if found_seq:
