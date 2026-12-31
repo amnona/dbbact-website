@@ -3135,6 +3135,29 @@ def get_close_sequences(sequence, max_mismatches = 2):
     return []
 
 
+def _get_sequences_info(seqids):
+    '''Get the information (sequence, taxonomy, total annotations etc.) for a list of sequence ids
+
+    Parameters
+    ----------
+    seqids: list of int
+        the dbBact sequence ids
+
+    Returns
+    -------
+    err: str
+        empty ('') if ok, otherwise the error encountered
+    seq_info: dict of {seqid(int): info(dict)}
+        see dbbact rest-api /sequences/get_info
+    '''
+    res = requests.get(get_dbbact_server_address() + '/sequences/get_info', json={'seqids': seqids})
+    if res.status_code != 200:
+        msg = 'failed getting number of annotations per sequence'
+        debug(6, msg)
+        return msg, {}
+    return '', dict(zip(seqids, res.json()['sequences']))
+
+
 def get_term_seq_scores(term, annotations=None, num_to_show=10):
     '''Calculate the F-score for all sequences in dbBact that are associated with the term
 
@@ -3154,8 +3177,12 @@ def get_term_seq_scores(term, annotations=None, num_to_show=10):
     '''
     # get all the child terms for the term of interest (so we can test each annotation positive/negative also for them)
     term = term.lower()
-    res = requests.get(get_dbbact_server_address() + '/ontology/get_term_children', json={'term': term, 'only_annotated': 'true'})
-    children = set(res.json()['terms'].values())
+    res = requests.get(get_dbbact_server_address() + '/ontology/get_term_list_children', json={'terms': [term], 'only_annotated': True})
+    if res.status_code != 200:
+        msg = 'error getting children for ontology term %s: %s' % (Markup.escape(term), Markup.escape(res.text))
+        debug(6, msg)
+        return msg
+    children = set(res.json()['terms'][term].values())
     debug(2, 'found %d children terms (including main term) with annotations for term %s' % (len(children), term))
 
     if annotations is None:
@@ -3232,18 +3259,7 @@ def get_term_seq_scores(term, annotations=None, num_to_show=10):
             seq_annotations_common[cseq].append(cannotation_id)
         seqs.update(cseqlist)
 
-    # get the total number of annotations per sequence
     seqlist = list(seqs)
-    res = requests.get(get_dbbact_server_address() + '/sequences/get_info', json={'seqids': seqlist})
-    if res.status_code != 200:
-        msg = 'failed getting number of annotations per sequence'
-        debug(6, msg)
-        return msg
-    seq_info = res.json()['sequences']
-
-    tot_seq_annotations = {}
-    for idx, cdat in enumerate(seq_info):
-        tot_seq_annotations[seqlist[idx]] = cdat['total_annotations']
 
     res = requests.get(get_dbbact_server_address() + '/ontology/get_term_stats', json={'terms': [term, '-' + term]})
     if res.status_code != 200:
@@ -3258,64 +3274,52 @@ def get_term_seq_scores(term, annotations=None, num_to_show=10):
     num_term_annotations_high = res[term]['total_annotations']
     num_term_annotations_low = res['-' + term]['total_annotations']
 
-    precision_low = {}
-    precision_high = {}
-    precision_common = {}
-    for cseq in seqs:
-        precision_low[cseq] = len(seq_annotations_low[cseq]) / (tot_seq_annotations[cseq] + 1)
-        precision_high[cseq] = len(seq_annotations_high[cseq]) / (tot_seq_annotations[cseq] + 1)
-        precision_common[cseq] = len(seq_annotations_common[cseq]) / (tot_seq_annotations[cseq] + 1)
+    # The low/high scores are the recall, so they do not require any additional information about the sequences.
+    # NOTE: sorting is stable, so ties are ordered by the position in seqlist
+    recall_low = {cseq: len(seq_annotations_low[cseq]) / (num_term_annotations_low + 1) for cseq in seqlist}
+    recall_high = {cseq: len(seq_annotations_high[cseq]) / (num_term_annotations_high + 1) for cseq in seqlist}
+    top_low = sorted(seqlist, key=recall_low.get, reverse=True)[:num_to_show]
+    top_high = sorted(seqlist, key=recall_high.get, reverse=True)[:num_to_show]
 
-    recall_low = {}
-    recall_high = {}
-    recall_common = {}
-    for cseq in seqs:
-        recall_low[cseq] = len(seq_annotations_low[cseq]) / (num_term_annotations_low + 1)
-        recall_high[cseq] = len(seq_annotations_high[cseq]) / (num_term_annotations_high + 1)
-        recall_common[cseq] = len(seq_annotations_common[cseq]) / (num_term_annotations_high + 1)
+    # The common score is the f-score, which also requires the total number of annotations of each sequence.
+    # Getting it for all the sequences is very slow (can be >50K sequences), so get it in chunks, starting from the sequences with
+    # the most term annotations, and stop when the remaining sequences cannot reach the top num_to_show.
+    # For a sequence with n term annotations out of a total of t, and N annotations for the term:
+    # recall=n/(N+1), precision=n/(t+1), so fscore=2n/(N+t+2) <= 2n/(N+2)
+    chunk_size = 500
+    seq_info = {}
+    fscore_common = {}
+    top_common = []
+    seq_pos = {cseq: idx for idx, cseq in enumerate(seqlist)}
+    candidates = sorted((x for x in seqlist if len(seq_annotations_common[x]) > 0), key=lambda x: len(seq_annotations_common[x]), reverse=True)
+    for cstart in range(0, len(candidates), chunk_size):
+        if len(top_common) >= num_to_show:
+            max_fscore = 2 * len(seq_annotations_common[candidates[cstart]]) / (num_term_annotations_high + 2)
+            if max_fscore < fscore_common[top_common[-1]]:
+                break
+        chunk = candidates[cstart:cstart + chunk_size]
+        err, chunk_info = _get_sequences_info(chunk)
+        if err:
+            return err
+        seq_info.update(chunk_info)
+        for cseq in chunk:
+            recall = len(seq_annotations_common[cseq]) / (num_term_annotations_high + 1)
+            precision = len(seq_annotations_common[cseq]) / (seq_info[cseq]['total_annotations'] + 1)
+            fscore_common[cseq] = 2 * (recall * precision) / (recall + precision)
+        top_common = sorted(top_common + chunk, key=lambda x: (-fscore_common[x], seq_pos[x]))[:num_to_show]
+    debug(2, 'got info for %d out of %d sequences for term %s' % (len(seq_info), len(seqlist), term))
 
-    fscore_low = defaultdict(float)
-    fscore_high = defaultdict(float)
-    fscore_common = defaultdict(float)
-    for cseq in seqs:
-        if recall_low[cseq] + precision_low[cseq] > 0:
-            # fscore_low[cseq] = 2 * (recall_low[cseq] * precision_low[cseq]) / (recall_low[cseq] + precision_low[cseq])
-            fscore_low[cseq] = recall_low[cseq]
-        if recall_high[cseq] + precision_high[cseq] > 0:
-            # fscore_high[cseq] = 2 * (recall_high[cseq] * precision_high[cseq]) / (recall_high[cseq] + precision_high[cseq])
-            fscore_high[cseq] = recall_high[cseq]
-        if recall_common[cseq] + precision_common[cseq] > 0:
-            fscore_common[cseq] = 2 * (recall_common[cseq] * precision_common[cseq]) / (recall_common[cseq] + precision_common[cseq])
+    # get the information for the low/high sequences we don't have yet
+    missing = [x for x in set(top_low + top_high) if x not in seq_info]
+    if len(missing) > 0:
+        err, missing_info = _get_sequences_info(missing)
+        if err:
+            return err
+        seq_info.update(missing_info)
 
-    sfscore_high = {}
-    sfscore_low = {}
-    sfscore_common = {}
-    for idx, cseq in enumerate(seqlist):
-        sfscore_high[idx] = fscore_high[cseq]
-        sfscore_low[idx] = fscore_low[cseq]
-        sfscore_common[idx] = fscore_common[cseq]
-
-    sorted_f_high = sorted(sfscore_high.items(), key=lambda kv: kv[1], reverse=True)
-    sorted_f_low = sorted(sfscore_low.items(), key=lambda kv: kv[1], reverse=True)
-    sorted_f_common = sorted(sfscore_common.items(), key=lambda kv: kv[1], reverse=True)
-
-    seq_info_high = []
-    for cpos in range(min([num_to_show, len(sorted_f_high)])):
-        cidx, cscore = sorted_f_high[cpos]
-        seq_info[cidx]['fscore_high'] = cscore
-        seq_info_high.append(seq_info[cidx])
-
-    seq_info_low = []
-    for cpos in range(min([num_to_show, len(sorted_f_low)])):
-        cidx, cscore = sorted_f_low[cpos]
-        seq_info[cidx]['fscore_low'] = cscore
-        seq_info_low.append(seq_info[cidx])
-
-    seq_info_common = []
-    for cpos in range(min([num_to_show, len(sorted_f_common)])):
-        cidx, cscore = sorted_f_common[cpos]
-        seq_info[cidx]['fscore_common'] = cscore
-        seq_info_common.append(seq_info[cidx])
+    seq_info_high = [dict(seq_info[x], fscore_high=recall_high[x]) for x in top_high]
+    seq_info_low = [dict(seq_info[x], fscore_low=recall_low[x]) for x in top_low]
+    seq_info_common = [dict(seq_info[x], fscore_common=fscore_common[x]) for x in top_common]
 
     return draw_highlow_sequences_info(seqinfo_high=seq_info_high, seqinfo_low=seq_info_low, seqinfo_common=seq_info_common)
 
